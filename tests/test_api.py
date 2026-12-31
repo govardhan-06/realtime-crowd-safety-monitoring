@@ -134,6 +134,21 @@ enabled = true
         self.assertEqual(allowed.headers.get("access-control-allow-origin"), "http://127.0.0.1:3000")
         self.assertNotEqual(denied.headers.get("access-control-allow-origin"), "https://untrusted.example")
 
+    def test_default_dashboard_origin_can_preflight_video_upload(self):
+        client = TestClient(create_app(seeded_store()))
+
+        response = client.options(
+            "/runs",
+            headers={
+                "Origin": "http://127.0.0.1:18766",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type,x-filename",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "http://127.0.0.1:18766")
+
     def test_evidence_file_serving_is_limited_to_referenced_media(self):
         store = seeded_store()
         with tempfile.TemporaryDirectory() as directory:

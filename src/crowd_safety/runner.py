@@ -46,6 +46,66 @@ class RunResult:
     evidence_paths: tuple[Path, ...] = ()
 
 
+_COVERAGE_FIELDS = (
+    "occupancy",
+    "density_proxy",
+    "density_delta",
+    "mean_speed_px_s",
+    "acceleration_px_s2",
+    "speed_variance_px_s2",
+    "direction_disorder",
+    "convergence",
+    "dispersal",
+    "counter_flow",
+    "congestion",
+    "motion_entropy",
+    "violence_score",
+    "fused_risk",
+)
+
+
+def _component(enabled: bool, detail: str = "") -> dict[str, object]:
+    return {"enabled": enabled, **({"detail": detail} if detail else {})}
+
+
+def _capabilities(config: PipelineConfig, m2_enabled: bool, m3_enabled: bool, m4_enabled: bool) -> dict[str, dict[str, object]]:
+    return {
+        "annotation": _component(config.annotation_enabled, "annotation disabled" if not config.annotation_enabled else ""),
+        "detector": _component(m2_enabled, "perception disabled" if not m2_enabled else ""),
+        "tracker": _component(m2_enabled, "perception disabled" if not m2_enabled else ""),
+        "crowd_features": _component(m2_enabled, "perception disabled" if not m2_enabled else ""),
+        "motion_entropy": _component(
+            m2_enabled and config.crowd.motion_entropy.enabled,
+            "" if m2_enabled and config.crowd.motion_entropy.enabled else ("motion entropy disabled" if m2_enabled else "perception disabled"),
+        ),
+        "violence": _component(m3_enabled, "violence disabled" if not m3_enabled else ""),
+        "fusion": _component(m4_enabled, "no perception or violence branch enabled" if not m4_enabled else ""),
+        "incident": _component(m4_enabled, "fusion disabled" if not m4_enabled else ""),
+        "evidence": _component(m4_enabled, "fusion disabled" if not m4_enabled else ""),
+        "flow": _component(m2_enabled and bool(config.crowd.lois), "no LOI configured" if m2_enabled and not config.crowd.lois else "perception disabled"),
+    }
+
+
+def _coverage() -> dict[str, dict[str, int | float | None]]:
+    return {name: {"available": 0, "total": 0, "percentage": None} for name in _COVERAGE_FIELDS}
+
+
+def _observe_coverage(
+    coverage: dict[str, dict[str, int | float | None]], name: str, value: object, status: str | None = "available"
+) -> None:
+    entry = coverage[name]
+    entry["total"] = int(entry["total"] or 0) + 1
+    if value is not None and status == "available":
+        entry["available"] = int(entry["available"] or 0) + 1
+
+
+def _finalize_coverage(coverage: dict[str, dict[str, int | float | None]]) -> dict[str, dict[str, int | float | None]]:
+    for entry in coverage.values():
+        total = int(entry["total"] or 0)
+        entry["percentage"] = round(100.0 * int(entry["available"] or 0) / total, 1) if total else None
+    return coverage
+
+
 def benchmark_video(config: PipelineConfig, input_override: str | Path | None = None) -> Path:
     benchmark_directory = config.output_directory / "benchmarks"
     benchmark_directory.mkdir(parents=True, exist_ok=True)
@@ -237,6 +297,8 @@ def process_video(
     violence_cadence = ViolenceCadence(config.violence.cadence_s) if m3_enabled else None
     flow_trackers = {}
     emitted_health: dict[str, str] = {}
+    feature_coverage = _coverage()
+    capabilities = _capabilities(config, m2_enabled, m3_enabled, m4_enabled)
 
     def emit(event: dict) -> None:
         if event_sink:
@@ -248,6 +310,7 @@ def process_video(
             emit({"type": "stage", "stage": health.stage, "status": health.status, "detail": health.detail or "", "timestamp_s": timestamp_s})
 
     emit({"type": "status", "state": "processing"})
+    emit({"type": "capabilities", "components": capabilities})
     if m3_enabled:
         violence_classifier = violence_classifier or create_violence_classifier(config.violence)
         violence_health = getattr(violence_classifier, "health", None)
@@ -312,6 +375,8 @@ def process_video(
                     tracks: tuple[TrackObservation, ...] = ()
                     features: tuple[CrowdFeatureRecord, ...] = ()
                     flow_records = ()
+                    frame_fusion = []
+                    frame_incidents = []
                     if m2_enabled:
                         if last_detection_timestamp is None or packet.timestamp_s - last_detection_timestamp >= detection_interval - 1e-9:
                             detector_result = detector.detect(packet)
@@ -384,6 +449,12 @@ def process_video(
                             )
                             feature_values.append(feature)
                         features = tuple(feature_values)
+                        for feature in features:
+                            for field in _COVERAGE_FIELDS[:11]:
+                                _observe_coverage(feature_coverage, field, getattr(feature, field), feature.status)
+                            _observe_coverage(
+                                feature_coverage, "motion_entropy", feature.motion_entropy, feature.motion_entropy_status
+                            )
                         previous_processed_image = image.copy()
                         feature_seconds += time.perf_counter() - feature_start
                         feature_calls += 1
@@ -481,6 +552,8 @@ def process_video(
                             CrowdFeatureRecord(
                                 packet.source_id, roi.name, packet.timestamp_s, "unavailable",
                                 detail="crowd feature branch is disabled",
+                                motion_entropy_status="unavailable",
+                                motion_entropy_detail="crowd feature branch is disabled",
                             ) for roi in config.crowd.rois
                         )
                         for feature in fusion_features:
@@ -489,9 +562,37 @@ def process_video(
                                 continue
                             fusion_calls += 1
                             last_fusion_timestamp = point.timestamp_s
+                            _observe_coverage(feature_coverage, "violence_score", point.violence_score, point.violence_status)
+                            _observe_coverage(feature_coverage, "fused_risk", point.fused_risk)
                             if fusion_output:
                                 fusion_output.write(json.dumps(asdict(point), sort_keys=True) + "\n")
                             incident, transitions = incident_engine.update(point)
+                            frame_fusion.append(point)
+                            if incident is not None:
+                                frame_incidents.append(incident)
+                            emit({
+                                "type": "signals",
+                                "timestamp_s": point.timestamp_s,
+                                "roi_name": point.region_id,
+                                "crowd": asdict(point.crowd_features),
+                                "motion_entropy": {
+                                    "value": point.motion_entropy,
+                                    "status": point.motion_entropy_status,
+                                },
+                                "violence": {
+                                    "score": point.violence_score,
+                                    "smoothed_score": point.smoothed_violence,
+                                    "status": point.violence_status,
+                                    "stale": point.violence_stale,
+                                },
+                                "fusion": {
+                                    "crowd_risk": point.smoothed_crowd,
+                                    "persistence_s": point.persistence_s,
+                                    "fused_risk": point.fused_risk,
+                                    "reason_codes": list(point.reason_codes),
+                                },
+                                "incident": asdict(incident) if incident is not None else None,
+                            })
                             for transition in transitions:
                                 emit_health(StageHealth("incident", "available", detail="human-review incident lifecycle is active"), point.timestamp_s)
                                 emit({
@@ -520,6 +621,8 @@ def process_video(
                             rois=config.crowd.rois if m2_enabled else (),
                             features=features,
                             violence=latest_violence_evidence,
+                            fusion=tuple(frame_fusion),
+                            incidents=tuple(frame_incidents),
                         )
                     writer.write(packet, image=image)
                     if event_sink:
@@ -573,6 +676,7 @@ def process_video(
         if flows_output:
             flows_output.close()
     ended_at = _utc_now()
+    feature_coverage = _finalize_coverage(feature_coverage)
     write_json(
         run_directory / "config.json",
         {"config_hash": digest, "config": resolved},
@@ -614,6 +718,7 @@ def process_video(
                     "calls": fusion_calls,
                 } if m4_enabled else None,
             },
+            "capabilities": capabilities,
             "provenance": ({
                 "fusion_version": FUSION_VERSION,
                 **({
@@ -669,6 +774,7 @@ def process_video(
             }) if incidents_path and incidents_path.exists() else 0,
             "transition_count": len(transitions_path.read_text().splitlines()) if transitions_path and transitions_path.exists() else 0,
             "flow_record_count": len(flows_path.read_text().splitlines()) if flows_path and flows_path.exists() else 0,
+            "feature_coverage": feature_coverage,
             "stage_health": {
                 "detector": asdict(detector_health) if detector_health else {"status": "disabled"},
                 "tracker": asdict(tracker_health) if tracker_health else {"status": "disabled"},
@@ -697,6 +803,8 @@ def process_video(
         "type": "complete",
         "run_id": run_id,
         "artifact_url": f"/runs/{run_id}/artifact",
+        "capabilities": capabilities,
+        "feature_coverage": feature_coverage,
     })
     return RunResult(
         run_id, digest, run_directory, video_path, frames_path, metadata_path, metrics_path,

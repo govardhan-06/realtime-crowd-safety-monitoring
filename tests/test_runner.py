@@ -59,7 +59,7 @@ enabled = true
         self.assertTrue(all(event["jpeg_base64"] for event in frames))
         self.assertEqual(events[-1]["type"], "complete")
         self.assertEqual(events[-1]["run_id"], result.run_id)
-    def test_overlay_shows_violence_status_separately_from_feature_status(self):
+    def test_overlay_shows_violence_score_without_health_status(self):
         evidence = ViolenceEvidence(
             "camera-1", None, 1.0, 3.0, 0.65, "fake", "revision",
             (("safe", 0), ("unsafe", 1)), "available",
@@ -69,14 +69,15 @@ enabled = true
             annotate_frame(np.zeros((24, 32, 3), dtype=np.uint8), 1, 1.0, violence=evidence)
 
         texts = [call.args[1] for call in put_text.call_args_list]
-        self.assertIn("violence: available | score=0.65", texts)
+        self.assertIn("violence score=0.65", texts)
+        self.assertNotIn("available", texts)
 
-    def test_overlay_explains_violence_warmup(self):
+    def test_overlay_hides_unavailable_violence_health(self):
         with patch("crowd_safety.annotations.cv2.putText") as put_text:
             annotate_frame(np.zeros((24, 32, 3), dtype=np.uint8), 1, 1.0)
 
         texts = [call.args[1] for call in put_text.call_args_list]
-        self.assertIn("violence: warming up (need 16 frames)", texts)
+        self.assertFalse(any(text.startswith("violence") for text in texts))
 
     def test_perception_boxes_are_transformed_to_resized_roi_coordinates(self):
         detection = PersonDetection("camera-1", 0, 0.0, (10, 20, 30, 40), 0.9)

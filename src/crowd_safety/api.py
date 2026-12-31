@@ -54,7 +54,12 @@ def create_app(store: Persistence, evidence_root: str | Path | None = None, expl
     app = FastAPI(title="Crowd Safety Human Review API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://127.0.0.1:3000", "http://localhost:3000"],
+        allow_origins=[
+            "http://127.0.0.1:18766",
+            "http://localhost:18766",
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+        ],
         allow_methods=["GET", "POST"],
         allow_headers=["content-type", "x-filename"],
     )

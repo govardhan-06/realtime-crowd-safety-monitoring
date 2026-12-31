@@ -43,6 +43,7 @@ class VideoReader:
             timestamp = (
                 reported_timestamp
                 if math.isfinite(reported_timestamp)
+                and abs(reported_timestamp - fallback_timestamp) <= max(0.5, 2.0 / self.fps)
                 and (frame_index == 0 or reported_timestamp > last_timestamp)
                 else fallback_timestamp
             )

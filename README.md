@@ -69,7 +69,11 @@ venv/bin/python -m crowd_safety process-video \
   --input videos/fighting1.mp4
 ```
 
-The generated overlay shows ROI outlines, person boxes, temporary track IDs/trails, occupancy, crowd-feature health, and the latest violence status/score. `metrics.json` and `metadata.json` include detector/tracker/feature/violence timing, health, model/device, revision, label mapping, and checkpoint provenance. These are offline/model measurements and do not establish live readiness.
+The generated overlay shows ROI outlines, person boxes, temporary track IDs/trails, people/density change, motion speed/disorder/entropy, violence status/score, fused risk, incident state/severity, and up to three deterministic reason codes. `metadata.json` records the configured capability report; `metrics.json` adds availability coverage for every crowd feature, violence score, and fused-risk point. A disabled or unavailable value remains explicit rather than becoming a normal/zero signal. Flow is reported as disabled until camera-specific LOI coordinates are configured.
+
+## Representative-video validation
+
+For each authorised demo video, run the normal `process-video` command and retain its `metrics.json`, `metadata.json`, `tracks.jsonl`, and `features.jsonl`. Record detector/tracker calls, track observations, feature coverage, and any degraded/unavailable stage detail. Inspect the annotated output for stable boxes/IDs/trails and whether movement features become available. This is a tracking-quality observation, not a detector benchmark: do not change YOLO26n, ByteTrack, or fusion weights unless an authorised comparison/evaluation supports that decision.
 
 M3A uses 3.0-second clips sampled to 16 unique buffered frames at the example runner's 5 FPS cadence and runs at the configured one-second cadence. The clip bounds in `violence.jsonl` are the actual first/last packet timestamps. The X3D adapter verifies the checkpoint checksum, converts OpenCV BGR frames to RGB, applies the verified normalization, and exports only the generic violent probability; model-specific tensors do not cross the adapter boundary. The starting threshold is `0.4`, is recorded for downstream evaluation, and does not create incidents by itself.
 
@@ -105,8 +109,13 @@ venv/bin/python -m crowd_safety import-run \
 Run the local review API and dashboard with PostgreSQL. For a disposable local demo only, add `--ephemeral` to keep records in memory:
 
 ```bash
-venv/bin/python -m crowd_safety serve-api --config configs/pipeline/dev.toml
-(cd frontend && npm run dev)
+./start.sh
+# Dashboard: http://127.0.0.1:18766
+# API: http://127.0.0.1:18765
+
+# Or run either service separately:
+BACKEND_PORT=18765 venv/bin/python -m crowd_safety serve-api --config configs/pipeline/dev.toml --port 18765
+(cd frontend && NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:18765 FRONTEND_PORT=18766 npm run dev -- --hostname 127.0.0.1 --port 18766)
 ```
 
 The API keeps deterministic incident state, transitions, reason codes, timeline, and evidence separate from generated explanation text and append-only human actions. `escalate` records an internal human request; it never contacts emergency services. The configured development VLM path is disabled.
